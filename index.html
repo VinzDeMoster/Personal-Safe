@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Masuk ke Akun</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wrap">
+  <div class="card">
+    <h1 class="brand">Brankas Pribadi</h1>
+    <p class="sub">Masuk untuk mendapatkan kode akses ke penyimpanan kamu.</p>
+
+    <div class="tabs">
+      <button type="button" class="tab active" data-tab="login">Masuk</button>
+      <button type="button" class="tab" data-tab="signup">Daftar</button>
+    </div>
+
+    <form id="login-form" class="panel active">
+      <label>Username atau email
+        <input type="text" id="login-id" autocomplete="username" required>
+      </label>
+      <label>Password
+        <input type="password" id="login-password" autocomplete="current-password" required>
+      </label>
+      <label>PIN (6 digit)
+        <input type="password" id="login-pin" inputmode="numeric" pattern="\d{6}" maxlength="6" required>
+      </label>
+      <button type="submit" class="btn-primary">Masuk</button>
+      <p class="msg" id="login-msg"></p>
+    </form>
+
+    <form id="signup-form" class="panel">
+      <label>Username
+        <input type="text" id="signup-username" pattern="[a-zA-Z0-9_]{3,20}" required>
+      </label>
+      <label>Email
+        <input type="email" id="signup-email" autocomplete="email" required>
+      </label>
+      <label>Password (min. 8 karakter)
+        <input type="password" id="signup-password" minlength="8" autocomplete="new-password" required>
+      </label>
+      <label>PIN (6 digit)
+        <input type="password" id="signup-pin" inputmode="numeric" pattern="\d{6}" maxlength="6" required>
+      </label>
+      <button type="submit" class="btn-primary">Daftar</button>
+      <p class="msg" id="signup-msg"></p>
+    </form>
+
+    <section id="code-box" class="code-box hidden">
+      <h2 class="brand" style="font-size:16px">Kode aktivasi kamu</h2>
+      <p class="sub">Salin kode ini dan masukkan di halaman penyimpanan. Berlaku 3 menit, sekali pakai.</p>
+      <textarea id="code-output" readonly></textarea>
+      <div class="row">
+        <button id="copy-code" class="btn-secondary" type="button">Salin kode</button>
+        <a id="open-vault" class="btn-primary" href="vault.html">Buka penyimpanan</a>
+      </div>
+    </section>
+  </div>
+</main>
+<script type="module" src="auth.js"></script>
+</body>
+</html>

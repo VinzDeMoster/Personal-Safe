@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Penyimpanan Pribadi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wrap">
+
+  <div class="card hidden" id="no-session">
+    <h1 class="brand">Penyimpanan Pribadi</h1>
+    <p class="sub">Kamu belum login. Masuk dulu untuk mendapat kode aktivasi.</p>
+    <a class="btn-primary" href="index.html">Ke halaman login</a>
+  </div>
+
+  <div class="card hidden" id="step-code">
+    <h1 class="brand">Masukkan kode aktivasi</h1>
+    <p class="sub">Kode didapat setelah login di halaman utama.</p>
+    <form id="code-form">
+      <label>Kode aktivasi
+        <textarea id="code-input" required></textarea>
+      </label>
+      <button type="submit" class="btn-primary">Lanjut</button>
+      <p class="msg" id="code-msg"></p>
+    </form>
+  </div>
+
+  <div class="card hidden" id="step-pin">
+    <h1 class="brand">Masukkan PIN</h1>
+    <form id="pin-form">
+      <label>PIN (6 digit)
+        <input type="password" id="pin-input" inputmode="numeric" pattern="\d{6}" maxlength="6" required>
+      </label>
+      <button type="submit" class="btn-primary">Buka</button>
+      <p class="msg" id="pin-msg"></p>
+    </form>
+  </div>
+
+  <div class="vault hidden" id="step-vault">
+    <header class="vault-header">
+      <h1 class="brand">Penyimpanan Pribadi</h1>
+      <button id="logout-btn" class="btn-secondary" type="button">Keluar</button>
+    </header>
+    <label class="upload-box">
+      <input type="file" id="file-input" multiple hidden>
+      <span>Ketuk untuk unggah foto, video, atau file</span>
+    </label>
+    <p class="msg" id="upload-msg"></p>
+    <div class="file-grid" id="file-grid"></div>
+  </div>
+
+</main>
+<script type="module" src="vault.js"></script>
+</body>
+</html>
