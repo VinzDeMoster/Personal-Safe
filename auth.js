@@ -151,5 +151,5 @@ function translateError(err) {
     "auth/user-not-found": "Username/email atau password salah.",
     "auth/too-many-requests": "Terlalu banyak percobaan. Coba lagi nanti."
   };
-  return map[code] || "Terjadi kesalahan. Coba lagi.";
+  return map[code] || (code ? `Terjadi kesalahan (${code}).` : "Terjadi kesalahan. Coba lagi.");
 }

@@ -73,8 +73,9 @@ input:focus, textarea:focus{ outline:2px solid var(--accent); outline-offset:1px
 .checkbox-row{ flex-direction:row; align-items:center; gap:8px; font-size:14px; color:var(--text); }
 .checkbox-row input{ width:auto; }
 
-/* ---- Halaman brankas ---- */
-.vault{ width:100%; max-width:860px; }
+/* ---- Halaman brankas: layout file manager, rata atas, bukan kartu di tengah ---- */
+.vault{ width:100%; min-height:100vh; }
+.vault-inner{ max-width:1100px; margin:0 auto; padding:28px 20px calc(28px + env(safe-area-inset-bottom,0px)); }
 .vault-header{ display:flex; align-items:flex-start; justify-content:space-between; margin-bottom:18px; gap:12px; }
 .breadcrumb{ display:flex; flex-wrap:wrap; gap:4px; font-size:13px; color:var(--muted); }
 .breadcrumb button{
