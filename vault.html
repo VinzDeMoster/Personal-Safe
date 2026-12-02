@@ -43,18 +43,105 @@
 
   <div class="vault hidden" id="step-vault">
     <header class="vault-header">
-      <h1 class="brand">Penyimpanan Pribadi</h1>
+      <div>
+        <h1 class="brand">Brankas Pribadi</h1>
+        <nav class="breadcrumb" id="breadcrumb"></nav>
+      </div>
       <button id="logout-btn" class="btn-secondary" type="button">Keluar</button>
     </header>
-    <label class="upload-box">
-      <input type="file" id="file-input" multiple hidden>
-      <span>Ketuk untuk unggah foto, video, atau file</span>
-    </label>
+
+    <div class="toolbar">
+      <button id="back-btn" class="btn-secondary hidden" type="button">&larr; Kembali</button>
+      <button id="new-folder-btn" class="btn-secondary" type="button">+ Folder baru</button>
+      <label class="btn-primary upload-btn">
+        Unggah file
+        <input type="file" id="file-input" multiple hidden>
+      </label>
+    </div>
     <p class="msg" id="upload-msg"></p>
-    <div class="file-grid" id="file-grid"></div>
+
+    <div class="item-grid" id="item-grid"></div>
   </div>
 
 </main>
+
+<div class="modal-overlay hidden" id="modal-new-folder">
+  <div class="modal">
+    <h2>Folder baru</h2>
+    <form id="new-folder-form">
+      <label>Nama folder
+        <input type="text" id="new-folder-name" maxlength="60" required>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="new-folder-lock-toggle">
+        Kunci folder ini dengan password
+      </label>
+      <div id="new-folder-password-fields" class="hidden">
+        <label>Password folder
+          <input type="password" id="new-folder-password" minlength="4">
+        </label>
+        <label>Ulangi password
+          <input type="password" id="new-folder-password-confirm" minlength="4">
+        </label>
+      </div>
+      <p class="msg" id="new-folder-msg"></p>
+      <div class="row">
+        <button type="button" class="btn-secondary" data-close-modal>Batal</button>
+        <button type="submit" class="btn-primary">Buat</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-overlay hidden" id="modal-folder-password">
+  <div class="modal">
+    <h2>Folder terkunci</h2>
+    <p class="sub" id="folder-password-label"></p>
+    <form id="folder-password-form">
+      <label>Password folder
+        <input type="password" id="folder-password-input" required>
+      </label>
+      <p class="msg" id="folder-password-msg"></p>
+      <div class="row">
+        <button type="button" class="btn-secondary" data-close-modal>Batal</button>
+        <button type="submit" class="btn-primary">Buka</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-overlay hidden" id="modal-lock-manage">
+  <div class="modal">
+    <h2 id="lock-manage-title">Kunci folder</h2>
+    <form id="lock-manage-form">
+      <div id="lock-manage-set-fields">
+        <label>Password baru
+          <input type="password" id="lock-new-password" minlength="4">
+        </label>
+        <label>Ulangi password
+          <input type="password" id="lock-new-password-confirm" minlength="4">
+        </label>
+      </div>
+      <p class="msg" id="lock-manage-msg"></p>
+      <div class="row">
+        <button type="button" class="btn-secondary" data-close-modal>Batal</button>
+        <button type="button" id="lock-remove-btn" class="btn-secondary hidden">Lepas kunci</button>
+        <button type="submit" class="btn-primary">Simpan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-overlay hidden" id="modal-preview">
+  <div class="modal modal-preview">
+    <div class="preview-header">
+      <span id="preview-name"></span>
+      <button type="button" class="btn-secondary" data-close-modal>Tutup</button>
+    </div>
+    <div id="preview-body"></div>
+  </div>
+</div>
+
 <script type="module" src="vault.js"></script>
 </body>
 </html>

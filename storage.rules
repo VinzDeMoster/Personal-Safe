@@ -1,8 +1,19 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+
+    // File langsung di akar brankas (tidak di dalam folder manapun).
     match /vault/{uid}/{fileName} {
-      allow read, write, delete: if request.auth != null && request.auth.uid == uid;
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow write: if request.auth != null && request.auth.uid == uid
+                    && request.resource.size < 200 * 1024 * 1024;
+    }
+
+    // File di dalam sebuah folder.
+    match /vault/{uid}/{folderId}/{fileName} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow write: if request.auth != null && request.auth.uid == uid
+                    && request.resource.size < 200 * 1024 * 1024;
     }
   }
 }

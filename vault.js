@@ -1,22 +1,29 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import {
-  getFirestore, doc, getDoc, runTransaction
+  getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc,
+  collection, query, where, getDocs, runTransaction, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import {
-  getStorage, ref, uploadBytes, listAll, getDownloadURL, deleteObject, getMetadata
+  getStorage, ref, uploadBytes, listAll, deleteObject, getMetadata, getBytes
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js";
 import { firebaseConfig } from "./firebase-config.js";
-import { hashPin } from "./crypto-utils.js";
+import { hashPin, generateSaltB64 } from "./crypto-utils.js";
+import { getPinLockStatus, recordPinAttempt, formatWait } from "./account-lock.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
 
-const MAX_PIN_ATTEMPTS = 5;
-let pinAttempts = 0;
+const FOLDER_MAX_ATTEMPTS = 5;
+const FOLDER_LOCK_DURATION_MS = 15 * 60 * 1000;
+
 let currentUid = null;
+let currentFolderId = null;
+let currentFolderName = null;
+let pendingFolder = null;      // { id, data } sedang menunggu password untuk dibuka
+let pendingLockFolder = null;  // { id, data } sedang dikelola kuncinya
 
 const views = {
   noSession: document.getElementById("no-session"),
@@ -32,8 +39,22 @@ function setMsg(el, text, type) {
   el.textContent = text || "";
   el.className = "msg" + (type ? " " + type : "");
 }
+function showModal(id) { document.getElementById(id).classList.remove("hidden"); }
+function closeModal(overlay) {
+  if (overlay.dataset.blobUrl) {
+    URL.revokeObjectURL(overlay.dataset.blobUrl);
+    delete overlay.dataset.blobUrl;
+  }
+  overlay.classList.add("hidden");
+}
+document.querySelectorAll(".modal-overlay").forEach(overlay => {
+  overlay.addEventListener("click", e => { if (e.target === overlay) closeModal(overlay); });
+});
+document.querySelectorAll("[data-close-modal]").forEach(btn => {
+  btn.addEventListener("click", () => closeModal(btn.closest(".modal-overlay")));
+});
 
-// Gerbang pertama: harus ada sesi login (dari index.html) di domain yang sama.
+// ---- Gerbang masuk: sesi login, lalu kode aktivasi, lalu PIN ----
 onAuthStateChanged(auth, user => {
   if (!user) {
     currentUid = null;
@@ -42,21 +63,18 @@ onAuthStateChanged(auth, user => {
   }
   currentUid = user.uid;
   if (sessionStorage.getItem("vaultUnlocked") === "1") {
-    show(views.vault);
-    loadFiles();
+    enterVault();
   } else {
     show(views.code);
   }
 });
 
-// Gerbang kedua: kode aktivasi sekali pakai.
 document.getElementById("code-form").addEventListener("submit", async e => {
   e.preventDefault();
   const msg = document.getElementById("code-msg");
   const code = document.getElementById("code-input").value.trim();
   if (!code) return;
   setMsg(msg, "Memeriksa kode...", "");
-
   try {
     const codeRef = doc(db, "activationCodes", code);
     await runTransaction(db, async tx => {
@@ -68,7 +86,6 @@ document.getElementById("code-form").addEventListener("submit", async e => {
       if (Date.now() > data.expiresAt) throw new Error("expired");
       tx.update(codeRef, { used: true, claimedAt: Date.now() });
     });
-    pinAttempts = 0;
     show(views.pin);
   } catch (err) {
     const map = {
@@ -81,89 +98,435 @@ document.getElementById("code-form").addEventListener("submit", async e => {
   }
 });
 
-// Gerbang ketiga: PIN, dibatasi 5x percobaan.
 document.getElementById("pin-form").addEventListener("submit", async e => {
   e.preventDefault();
   const msg = document.getElementById("pin-msg");
   const pin = document.getElementById("pin-input").value;
   setMsg(msg, "Memeriksa PIN...", "");
-
   try {
+    const lock = await getPinLockStatus(db, currentUid);
+    if (lock.locked) {
+      return setMsg(msg, `Terlalu banyak PIN salah. Coba lagi dalam ${formatWait(lock.until)}.`, "error");
+    }
     const uDoc = await getDoc(doc(db, "users", currentUid));
     if (!uDoc.exists()) return setMsg(msg, "Data akun tidak ditemukan.", "error");
     const data = uDoc.data();
     const computedHash = await hashPin(pin, data.pinSalt);
 
     if (computedHash !== data.pinHash) {
-      pinAttempts++;
-      if (pinAttempts >= MAX_PIN_ATTEMPTS) {
+      const result = await recordPinAttempt(db, currentUid, false);
+      if (result.locked) {
         await signOut(auth);
         sessionStorage.clear();
         return location.reload();
       }
-      return setMsg(msg, `PIN salah. Sisa percobaan: ${MAX_PIN_ATTEMPTS - pinAttempts}.`, "error");
+      return setMsg(msg, `PIN salah. Sisa percobaan: ${result.remaining}.`, "error");
     }
-
+    await recordPinAttempt(db, currentUid, true);
     sessionStorage.setItem("vaultUnlocked", "1");
-    show(views.vault);
-    loadFiles();
+    enterVault();
   } catch {
     setMsg(msg, "Gagal memeriksa PIN.", "error");
   }
 });
 
-// Keluar: logout penuh + kembali ke halaman login. Tidak auto-masuk lagi.
+function enterVault() {
+  show(views.vault);
+  currentFolderId = null;
+  currentFolderName = null;
+  renderBreadcrumb();
+  loadItems();
+}
+
 document.getElementById("logout-btn").addEventListener("click", async () => {
   await signOut(auth);
   sessionStorage.clear();
   location.href = "index.html";
 });
 
-// Unggah file
+// ---- Navigasi folder ----
+function renderBreadcrumb() {
+  const nav = document.getElementById("breadcrumb");
+  nav.innerHTML = "";
+  const rootBtn = document.createElement("button");
+  rootBtn.type = "button";
+  rootBtn.textContent = "Beranda";
+  if (!currentFolderId) {
+    rootBtn.classList.add("current");
+  } else {
+    rootBtn.addEventListener("click", () => { currentFolderId = null; currentFolderName = null; renderBreadcrumb(); loadItems(); });
+  }
+  nav.appendChild(rootBtn);
+  if (currentFolderId) {
+    const sep = document.createElement("span");
+    sep.className = "sep";
+    sep.textContent = "/";
+    nav.appendChild(sep);
+    const cur = document.createElement("button");
+    cur.type = "button";
+    cur.className = "current";
+    cur.textContent = currentFolderName;
+    nav.appendChild(cur);
+  }
+  document.getElementById("back-btn").classList.toggle("hidden", !currentFolderId);
+  document.getElementById("new-folder-btn").classList.toggle("hidden", !!currentFolderId);
+}
+document.getElementById("back-btn").addEventListener("click", () => {
+  currentFolderId = null; currentFolderName = null;
+  renderBreadcrumb();
+  loadItems();
+});
+
+async function openFolder(folderId, data) {
+  const unlockedKey = "folderUnlocked:" + folderId;
+  if (data.locked && sessionStorage.getItem(unlockedKey) !== "1") {
+    pendingFolder = { id: folderId, data };
+    document.getElementById("folder-password-label").textContent = `Masukkan password untuk folder "${data.name}".`;
+    document.getElementById("folder-password-form").reset();
+    setMsg(document.getElementById("folder-password-msg"), "", "");
+    showModal("modal-folder-password");
+    return;
+  }
+  currentFolderId = folderId;
+  currentFolderName = data.name;
+  renderBreadcrumb();
+  loadItems();
+}
+
+document.getElementById("folder-password-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const msg = document.getElementById("folder-password-msg");
+  if (!pendingFolder) return;
+  const { id, data } = pendingFolder;
+
+  if (data.lockedUntil && data.lockedUntil > Date.now()) {
+    return setMsg(msg, `Folder dikunci sementara. Coba lagi dalam ${formatWait(data.lockedUntil)}.`, "error");
+  }
+  const pass = document.getElementById("folder-password-input").value;
+  const computed = await hashPin(pass, data.passwordSalt);
+  const folderRef = doc(db, "folders", id);
+
+  if (computed !== data.passwordHash) {
+    const nextAttempts = (data.failedAttempts || 0) + 1;
+    if (nextAttempts >= FOLDER_MAX_ATTEMPTS) {
+      await updateDoc(folderRef, { failedAttempts: 0, lockedUntil: Date.now() + FOLDER_LOCK_DURATION_MS });
+      return setMsg(msg, "Password salah berkali-kali. Folder dikunci sementara 15 menit.", "error");
+    }
+    await updateDoc(folderRef, { failedAttempts: nextAttempts });
+    pendingFolder.data.failedAttempts = nextAttempts;
+    return setMsg(msg, `Password salah. Sisa percobaan: ${FOLDER_MAX_ATTEMPTS - nextAttempts}.`, "error");
+  }
+
+  await updateDoc(folderRef, { failedAttempts: 0, lockedUntil: null });
+  sessionStorage.setItem("folderUnlocked:" + id, "1");
+  closeModal(document.getElementById("modal-folder-password"));
+  currentFolderId = id;
+  currentFolderName = data.name;
+  renderBreadcrumb();
+  loadItems();
+  pendingFolder = null;
+});
+
+// ---- Buat folder baru ----
+document.getElementById("new-folder-btn").addEventListener("click", () => {
+  document.getElementById("new-folder-form").reset();
+  document.getElementById("new-folder-password-fields").classList.add("hidden");
+  setMsg(document.getElementById("new-folder-msg"), "", "");
+  showModal("modal-new-folder");
+});
+document.getElementById("new-folder-lock-toggle").addEventListener("change", e => {
+  document.getElementById("new-folder-password-fields").classList.toggle("hidden", !e.target.checked);
+});
+document.getElementById("new-folder-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const msg = document.getElementById("new-folder-msg");
+  const name = document.getElementById("new-folder-name").value.trim();
+  const lockOn = document.getElementById("new-folder-lock-toggle").checked;
+  if (!name) return;
+
+  let passwordHash = null, passwordSalt = null;
+  if (lockOn) {
+    const p1 = document.getElementById("new-folder-password").value;
+    const p2 = document.getElementById("new-folder-password-confirm").value;
+    if (p1.length < 4) return setMsg(msg, "Password folder minimal 4 karakter.", "error");
+    if (p1 !== p2) return setMsg(msg, "Konfirmasi password tidak sama.", "error");
+    passwordSalt = generateSaltB64();
+    passwordHash = await hashPin(p1, passwordSalt);
+  }
+  try {
+    const newRef = doc(collection(db, "folders"));
+    await setDoc(newRef, {
+      uid: currentUid, name, createdAt: serverTimestamp(),
+      locked: lockOn, passwordHash, passwordSalt,
+      failedAttempts: 0, lockedUntil: null
+    });
+    if (lockOn) sessionStorage.setItem("folderUnlocked:" + newRef.id, "1");
+    closeModal(document.getElementById("modal-new-folder"));
+    loadItems();
+  } catch {
+    setMsg(msg, "Gagal membuat folder.", "error");
+  }
+});
+
+// ---- Kelola kunci folder (set / ganti / lepas) ----
+function openLockManage(folderId, data) {
+  pendingLockFolder = { id: folderId, data };
+  document.getElementById("lock-manage-title").textContent = data.locked ? "Ganti atau lepas kunci folder" : "Kunci folder ini";
+  document.getElementById("lock-remove-btn").classList.toggle("hidden", !data.locked);
+  document.getElementById("lock-manage-form").reset();
+  setMsg(document.getElementById("lock-manage-msg"), "", "");
+  showModal("modal-lock-manage");
+}
+document.getElementById("lock-manage-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const msg = document.getElementById("lock-manage-msg");
+  const p1 = document.getElementById("lock-new-password").value;
+  const p2 = document.getElementById("lock-new-password-confirm").value;
+  if (p1.length < 4) return setMsg(msg, "Password minimal 4 karakter.", "error");
+  if (p1 !== p2) return setMsg(msg, "Konfirmasi password tidak sama.", "error");
+  const salt = generateSaltB64();
+  const hash = await hashPin(p1, salt);
+  try {
+    await updateDoc(doc(db, "folders", pendingLockFolder.id), {
+      locked: true, passwordHash: hash, passwordSalt: salt, failedAttempts: 0, lockedUntil: null
+    });
+    sessionStorage.setItem("folderUnlocked:" + pendingLockFolder.id, "1");
+    closeModal(document.getElementById("modal-lock-manage"));
+    loadItems();
+  } catch {
+    setMsg(msg, "Gagal menyimpan kunci.", "error");
+  }
+});
+document.getElementById("lock-remove-btn").addEventListener("click", async () => {
+  try {
+    await updateDoc(doc(db, "folders", pendingLockFolder.id), {
+      locked: false, passwordHash: null, passwordSalt: null, failedAttempts: 0, lockedUntil: null
+    });
+    sessionStorage.removeItem("folderUnlocked:" + pendingLockFolder.id);
+    closeModal(document.getElementById("modal-lock-manage"));
+    loadItems();
+  } catch {
+    setMsg(document.getElementById("lock-manage-msg"), "Gagal melepas kunci.", "error");
+  }
+});
+
+async function deleteFolder(folderId, name) {
+  if (!confirm(`Hapus folder "${name}" beserta semua isinya? Tindakan ini tidak bisa dibatalkan.`)) return;
+  try {
+    const listing = await listAll(ref(storage, `vault/${currentUid}/${folderId}`));
+    await Promise.all(listing.items.map(item => deleteObject(item)));
+    await deleteDoc(doc(db, "folders", folderId));
+    sessionStorage.removeItem("folderUnlocked:" + folderId);
+    loadItems();
+  } catch {
+    alert("Gagal menghapus folder.");
+  }
+}
+
+// ---- Unggah file ----
 document.getElementById("file-input").addEventListener("change", async e => {
   const msg = document.getElementById("upload-msg");
   const files = Array.from(e.target.files);
   for (const file of files) {
     setMsg(msg, `Mengunggah ${file.name}...`, "");
     try {
-      const path = `vault/${currentUid}/${Date.now()}_${file.name}`;
-      await uploadBytes(ref(storage, path), file);
+      const base = currentFolderId ? `vault/${currentUid}/${currentFolderId}` : `vault/${currentUid}`;
+      await uploadBytes(ref(storage, `${base}/${Date.now()}_${file.name}`), file);
     } catch {
       setMsg(msg, `Gagal mengunggah ${file.name}.`, "error");
     }
   }
   setMsg(msg, "Selesai mengunggah.", "ok");
   e.target.value = "";
-  loadFiles();
+  loadItems();
 });
 
-async function loadFiles() {
-  const grid = document.getElementById("file-grid");
+// ---- Daftar isi (folder + file) ----
+async function getFolderDocs() {
+  const q = query(collection(db, "folders"), where("uid", "==", currentUid));
+  const snap = await getDocs(q);
+  const out = [];
+  snap.forEach(d => out.push({ id: d.id, data: d.data() }));
+  out.sort((a, b) => a.data.name.localeCompare(b.data.name));
+  return out;
+}
+
+async function loadItems() {
+  const grid = document.getElementById("item-grid");
   grid.innerHTML = "Memuat...";
   try {
-    const listing = await listAll(ref(storage, `vault/${currentUid}`));
-    if (listing.items.length === 0) {
-      grid.innerHTML = '<p class="sub">Belum ada file.</p>';
-      return;
-    }
+    const basePath = currentFolderId ? `vault/${currentUid}/${currentFolderId}` : `vault/${currentUid}`;
+    const [folderDocs, listing] = await Promise.all([
+      currentFolderId ? Promise.resolve([]) : getFolderDocs(),
+      listAll(ref(storage, basePath))
+    ]);
     grid.innerHTML = "";
+    if (folderDocs.length === 0 && listing.items.length === 0) {
+      const p = document.createElement("p");
+      p.className = "empty-note";
+      p.textContent = currentFolderId ? "Folder ini masih kosong." : "Belum ada folder atau file.";
+      grid.appendChild(p);
+    }
+    folderDocs.forEach(f => grid.appendChild(createFolderCard(f.id, f.data)));
     for (const item of listing.items) {
-      const [url, meta] = await Promise.all([getDownloadURL(item), getMetadata(item)]);
-      const el = document.createElement("div");
-      el.className = "file-item";
-      el.innerHTML = `
-        <div class="name">${meta.name}</div>
-        <div class="actions">
-          <a href="${url}" target="_blank" rel="noopener">Buka</a>
-          <button type="button" data-path="${item.fullPath}">Hapus</button>
-        </div>`;
-      el.querySelector("button").addEventListener("click", async ev => {
-        await deleteObject(ref(storage, ev.target.dataset.path));
-        loadFiles();
-      });
-      grid.appendChild(el);
+      grid.appendChild(await createFileCard(item));
     }
   } catch {
-    grid.innerHTML = '<p class="msg error">Gagal memuat file.</p>';
+    grid.innerHTML = "";
+    const p = document.createElement("p");
+    p.className = "msg error";
+    p.textContent = "Gagal memuat isi brankas.";
+    grid.appendChild(p);
+  }
+}
+
+function createFolderCard(folderId, data) {
+  const card = document.createElement("div");
+  card.className = "item-card";
+
+  const icon = document.createElement("div");
+  icon.className = "item-icon";
+  icon.textContent = "📁";
+  card.appendChild(icon);
+
+  const name = document.createElement("div");
+  name.className = "item-name";
+  name.textContent = data.name;
+  card.appendChild(name);
+
+  if (data.locked) {
+    const badge = document.createElement("div");
+    badge.className = "item-lock-badge";
+    badge.textContent = "🔒";
+    card.appendChild(badge);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "item-actions";
+  const unlockedNow = sessionStorage.getItem("folderUnlocked:" + folderId) === "1";
+  if (!data.locked || unlockedNow) {
+    const lockBtn = document.createElement("button");
+    lockBtn.type = "button";
+    lockBtn.textContent = data.locked ? "Kelola kunci" : "Kunci";
+    lockBtn.addEventListener("click", ev => { ev.stopPropagation(); openLockManage(folderId, data); });
+    actions.appendChild(lockBtn);
+  }
+  const delBtn = document.createElement("button");
+  delBtn.type = "button";
+  delBtn.className = "danger";
+  delBtn.textContent = "Hapus";
+  delBtn.addEventListener("click", ev => { ev.stopPropagation(); deleteFolder(folderId, data.name); });
+  actions.appendChild(delBtn);
+  card.appendChild(actions);
+
+  card.addEventListener("click", () => openFolder(folderId, data));
+  return card;
+}
+
+async function createFileCard(itemRef) {
+  const card = document.createElement("div");
+  card.className = "item-card";
+
+  let meta = {};
+  try { meta = await getMetadata(itemRef); } catch {}
+  const displayName = (meta.name || itemRef.name).replace(/^\d+_/, "");
+  const kind = kindOf(displayName, meta.contentType);
+
+  const icon = document.createElement("div");
+  icon.className = "item-icon";
+  icon.textContent = iconFor(kind);
+  card.appendChild(icon);
+
+  const name = document.createElement("div");
+  name.className = "item-name";
+  name.textContent = displayName;
+  card.appendChild(name);
+
+  const sizeEl = document.createElement("div");
+  sizeEl.className = "item-meta";
+  sizeEl.textContent = meta.size ? formatSize(meta.size) : "";
+  card.appendChild(sizeEl);
+
+  const actions = document.createElement("div");
+  actions.className = "item-actions";
+  const delBtn = document.createElement("button");
+  delBtn.type = "button";
+  delBtn.className = "danger";
+  delBtn.textContent = "Hapus";
+  delBtn.addEventListener("click", async ev => {
+    ev.stopPropagation();
+    if (!confirm(`Hapus file "${displayName}"?`)) return;
+    try { await deleteObject(itemRef); loadItems(); } catch { alert("Gagal menghapus file."); }
+  });
+  actions.appendChild(delBtn);
+  card.appendChild(actions);
+
+  card.addEventListener("click", () => openFilePreview(itemRef, displayName, kind));
+  return card;
+}
+
+function kindOf(name, contentType) {
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  if ((contentType && contentType.startsWith("image/")) || ["png","jpg","jpeg","gif","webp","bmp","svg"].includes(ext)) return "image";
+  if ((contentType && contentType.startsWith("video/")) || ["mp4","webm","mov","mkv","avi"].includes(ext)) return "video";
+  return "file";
+}
+function iconFor(kind) {
+  return kind === "image" ? "🖼️" : kind === "video" ? "🎬" : "📄";
+}
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / 1024 / 1024).toFixed(1) + " MB";
+}
+
+// Pratinjau/unduh file TANPA membuat tautan publik: ambil byte-nya lewat
+// SDK yang sudah lolos Security Rules, lalu tampilkan sebagai blob lokal.
+async function openFilePreview(itemRef, name, kind) {
+  document.getElementById("preview-name").textContent = name;
+  const body = document.getElementById("preview-body");
+  body.innerHTML = "";
+  const loading = document.createElement("div");
+  loading.className = "generic-preview";
+  loading.textContent = "Memuat...";
+  body.appendChild(loading);
+  showModal("modal-preview");
+
+  try {
+    const bytes = await getBytes(itemRef);
+    const meta = await getMetadata(itemRef);
+    const blob = new Blob([bytes], { type: meta.contentType || "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const overlay = document.getElementById("modal-preview");
+    overlay.dataset.blobUrl = url;
+    body.innerHTML = "";
+
+    if (kind === "image") {
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = name;
+      body.appendChild(img);
+    } else if (kind === "video") {
+      const video = document.createElement("video");
+      video.src = url;
+      video.controls = true;
+      body.appendChild(video);
+    } else {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.className = "btn-primary";
+      a.textContent = "Unduh file";
+      const wrap = document.createElement("div");
+      wrap.className = "generic-preview";
+      wrap.appendChild(a);
+      body.appendChild(wrap);
+    }
+  } catch {
+    body.innerHTML = "";
+    const err = document.createElement("div");
+    err.className = "generic-preview";
+    err.textContent = "Gagal memuat file.";
+    body.appendChild(err);
   }
 }

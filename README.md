@@ -2,7 +2,10 @@
 
 Dua halaman, satu situs:
 - `index.html` — login & daftar akun, menghasilkan kode aktivasi sekali pakai.
-- `vault.html` — masukkan kode aktivasi + PIN, lalu simpan foto/video/file.
+- `vault.html` — masukkan kode aktivasi + PIN, lalu simpan folder, foto, video, dan file.
+- `account-lock.js` — modul bersama untuk kunci percobaan PIN di level akun (dipakai `auth.js` dan `vault.js`).
+
+**Kalau kamu sudah pernah deploy rules sebelumnya, publish ulang `firestore.rules` dan `storage.rules` yang baru ini** — ada aturan tambahan untuk koleksi folder dan path folder di Storage.
 
 Semua file sengaja dibuat flat (tanpa subfolder) supaya langsung bisa di-push ke GitHub dan di-hosting lewat GitHub Pages.
 
@@ -29,6 +32,12 @@ Validasi di JavaScript (`auth.js`/`vault.js`) hanya untuk pengalaman pengguna. Y
 2. Settings → Pages → Source: pilih branch tersebut, folder `/ (root)`.
 3. Tunggu beberapa menit, situs aktif di `https://<username>.github.io/<nama-repo>/`.
 
+## Fitur brankas (vault.html)
+- **Folder** — buat folder di beranda brankas, unggah foto/video/file ke dalamnya, lihat isinya.
+- **Kunci folder** — setiap folder bisa dikunci dengan password sendiri (terpisah dari PIN akun). Folder terkunci minta password lagi tiap kali dibuka dalam sesi baru. Password bisa diganti atau dilepas lewat tombol "Kelola kunci" (hanya muncul setelah folder dalam keadaan terbuka).
+- **Lihat foto/video langsung** — klik file untuk pratinjau di dalam halaman (gambar dan video tampil langsung, file lain diunduh).
+- **Hapus** — folder maupun file bisa dihapus kapan saja oleh pemiliknya; menghapus folder juga menghapus semua isi di dalamnya. Selain itu, penyimpanan bersifat permanen: file/folder tidak pernah otomatis terhapus, dan isinya sama persis setiap kali kamu login lagi (walau kode aktivasinya selalu baru) karena semuanya terikat ke akun/uid-mu, bukan ke kode aktivasinya.
+
 ## Alur pemakaian
 1. Buka `index.html` → tab **Daftar** → isi username, email, password, PIN 6 digit.
 2. Tab **Masuk** → username/email + password + PIN → muncul kode aktivasi (300 karakter, berlaku 3 menit, sekali pakai).
@@ -38,10 +47,14 @@ Validasi di JavaScript (`auth.js`/`vault.js`) hanya untuk pengalaman pengguna. Y
 
 ## Lapisan keamanan yang dipasang
 - Password & sesi login ditangani Firebase Authentication.
-- PIN tidak pernah disimpan mentah — dihash dengan PBKDF2 (150.000 iterasi) + salt acak, langsung di browser.
+- PIN dan password folder tidak pernah disimpan mentah — dihash dengan PBKDF2 (150.000 iterasi) + salt acak, langsung di browser.
 - Kode aktivasi: 300 karakter acak kriptografis, kedaluwarsa 3 menit, ditandai "used" lewat transaction supaya tidak bisa dipakai dua kali.
-- Percobaan PIN di `vault.html` dibatasi 5x sebelum sesi dipaksa logout.
-- Firestore & Storage Security Rules membatasi setiap akun hanya bisa membaca/menulis datanya sendiri.
+- **Kunci percobaan di level akun**: PIN salah 5x (baik saat login di `index.html` maupun saat membuka brankas di `vault.html`) akan mengunci akun selama 15 menit. Statusnya disimpan di Firestore (`users/{uid}`), jadi berlaku lintas halaman dan lintas sesi, bukan cuma di satu tab.
+- **Kunci percobaan per folder**: password folder salah 5x akan mengunci folder itu selama 15 menit, terpisah dari kunci akun.
+- **Tidak ada tautan unduh publik**: pratinjau/unduh file mengambil data lewat pemanggilan SDK yang diperiksa Security Rules (`getBytes`), lalu ditampilkan sebagai blob sementara di browser — bukan `getDownloadURL` yang menghasilkan tautan bertoken yang bisa dipakai siapa pun tanpa login ulang kalau bocor.
+- Nama file dirender lewat `textContent`/DOM API, bukan `innerHTML`, supaya nama file yang aneh-aneh tidak bisa menyuntikkan script (anti-XSS).
+- Batas ukuran file 200 MB per unggahan di Storage Rules, untuk mencegah penyalahgunaan kuota.
+- Firestore & Storage Security Rules membatasi setiap akun hanya bisa membaca/menulis datanya (dan folder/filenya) sendiri.
 
 ## Catatan jujur soal keamanan
 Ini aplikasi tanpa server sendiri (murni client + Firebase). Tidak ada sistem yang benar-benar "tidak bisa dibobol", apalagi tanpa backend sendiri untuk memantau dan membatasi percobaan akses. Lapisan di atas membuatnya cukup kuat untuk pemakaian pribadi, tapi kalau mau lebih kuat lagi, pertimbangkan:

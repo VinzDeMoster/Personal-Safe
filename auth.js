@@ -7,6 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { generateSaltB64, hashPin, generateActivationCode, looksLikeEmail } from "./crypto-utils.js";
+import { getPinLockStatus, recordPinAttempt, formatWait } from "./account-lock.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -99,11 +100,23 @@ document.getElementById("login-form").addEventListener("submit", async e => {
     }
 
     const data = uDoc.data();
+
+    const lock = await getPinLockStatus(db, cred.user.uid);
+    if (lock.locked) {
+      await signOut(auth);
+      return setMsg(msg, `Terlalu banyak PIN salah. Coba lagi dalam ${formatWait(lock.until)}.`, "error");
+    }
+
     const computedHash = await hashPin(pin, data.pinSalt);
     if (computedHash !== data.pinHash) {
+      const result = await recordPinAttempt(db, cred.user.uid, false);
       await signOut(auth);
-      return setMsg(msg, "PIN salah.", "error");
+      if (result.locked) {
+        return setMsg(msg, "PIN salah berkali-kali. Akun dikunci sementara 15 menit.", "error");
+      }
+      return setMsg(msg, `PIN salah. Sisa percobaan: ${result.remaining}.`, "error");
     }
+    await recordPinAttempt(db, cred.user.uid, true);
 
     const code = generateActivationCode(ACTIVATION_CODE_LENGTH);
     await setDoc(doc(db, "activationCodes", code), {

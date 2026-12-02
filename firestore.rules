@@ -23,6 +23,22 @@ service cloud.firestore {
       allow list: if false;
     }
 
+    // Folder di dalam brankas. Hanya pemilik (uid) yang boleh membuat,
+    // membaca, mengubah (nama, status kunci, password hash), atau menghapusnya.
+    // "read" di sini mencakup query list (vault.js selalu memfilter where uid==dirinya).
+    match /folders/{folderId} {
+      allow read: if request.auth != null && resource.data.uid == request.auth.uid;
+      allow create: if request.auth != null
+                     && request.resource.data.uid == request.auth.uid
+                     && request.resource.data.name is string
+                     && request.resource.data.name.size() > 0
+                     && request.resource.data.name.size() <= 60;
+      allow update: if request.auth != null
+                     && resource.data.uid == request.auth.uid
+                     && request.resource.data.uid == request.auth.uid;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+
     // Kode aktivasi: hanya pemilik akun yang bisa membuatnya, dan hanya
     // pemilik akun yang sama yang bisa menandainya "used". Kode tidak bisa
     // di-list (enumerasi), hanya bisa dibaca kalau tahu string 300 karaktenya.
